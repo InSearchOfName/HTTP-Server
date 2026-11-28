@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
@@ -74,14 +75,24 @@ ssize_t buffer_find(const Buffer *b, const char *pattern, size_t pattern_len)
 
 static int buffer_grow(Buffer *b, size_t needed)
 {
-    if (b->len + needed <= b->cap)
+    if (needed > SIZE_MAX - b->len)
+    {
+        return -1;
+    }
+
+    size_t required = b->len + needed;
+    if (required <= b->cap)
     {
         return 0;
     }
-    
-    size_t new_cap = b->cap * 2;
-    while (new_cap < b->len + needed)
+
+    size_t new_cap = b->cap ? b->cap : 1;
+    while (new_cap < required)
     {
+        if (new_cap > SIZE_MAX / 2)
+        {
+            return -1;
+        }
         new_cap *= 2;
     }
 

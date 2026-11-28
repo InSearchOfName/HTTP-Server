@@ -86,7 +86,7 @@ static int path_is_safe(const char *path)
     return 1;
 }
 
-static char *build_error_response(const char *status_line, const char *body, const char *content_type, size_t *response_len)
+char *build_error_response(const char *status_line, const char *body, const char *content_type, size_t *response_len)
 {
     size_t body_len = strlen(body);
     int header_size = snprintf(NULL,
