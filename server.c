@@ -10,6 +10,7 @@
 #include "response.h"
 
 #define CLIENT_TIMEOUT_SEC 5
+#define MAX_REQUEST_SIZE 16384 // largest incomplete request kept in the buffer
 
 int server_sockfd = -1; // Global to track the socket
 
@@ -189,6 +190,21 @@ void handle_client(int client_sockfd)
         }
 
         process_buffered_requests(client_sockfd, &buf);
+
+        if (buf.len > MAX_REQUEST_SIZE)
+        {
+            size_t response_len = 0;
+            char *response = build_error_response("HTTP/1.1 431 Request Header Fields Too Large",
+                                                  "<h1>431 - Request Header Fields Too Large</h1>",
+                                                  "text/html",
+                                                  &response_len);
+            if (response)
+            {
+                send_all(client_sockfd, response, response_len);
+                free(response);
+            }
+            break;
+        }
     }
 
     buffer_free(&buf);
