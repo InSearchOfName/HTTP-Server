@@ -1,3 +1,5 @@
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <sys/select.h>
 #include <string.h>
@@ -6,6 +8,9 @@
 #define SERVER_PORT 8080
 
 int main() {
+    // A client that disconnects mid-response must give EPIPE from write(), not kill the process
+    signal(SIGPIPE, SIG_IGN);
+
     int server_status = start_server(SERVER_PORT);
     if (server_status != 0) {
         return 1;
@@ -20,6 +25,9 @@ int main() {
         int ready = select(server_sockfd + 1, &read_fds, NULL, NULL, &timeout);
 
         if (ready < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
             perror("select");
             break;
         }
