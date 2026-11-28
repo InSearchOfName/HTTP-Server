@@ -10,6 +10,7 @@
 #include "response.h"
 
 #define CLIENT_TIMEOUT_SEC 5
+#define MAX_PATH_LEN 255 // longest request path resolve_filepath accepts
 #define MAX_REQUEST_SIZE 16384 // largest incomplete request kept in the buffer
 
 int server_sockfd = -1; // Global to track the socket
@@ -34,7 +35,29 @@ static int send_all(int fd, const char *data, size_t total)
     return 0;
 }
 
-static void process_buffered_requests(int client_sockfd, Buffer *buf)
+static int send_error(int fd, const char *status)
+{
+    char status_line[64];
+    char body[64];
+    size_t response_len = 0;
+
+    snprintf(status_line, sizeof(status_line), "HTTP/1.1 %s", status);
+    snprintf(body, sizeof(body), "<h1>%s</h1>", status);
+
+    char *response = build_error_response(status_line, body, "text/html", &response_len);
+    if (!response)
+    {
+        return -1;
+    }
+
+    int result = send_all(fd, response, response_len);
+    free(response);
+    return result;
+}
+
+/* Answers every complete request in buf. Returns -1 when the connection must
+ * be closed: after any error response, since the stream can no longer be trusted. */
+static int process_buffered_requests(int client_sockfd, Buffer *buf)
 {
     ssize_t req_end;
 
@@ -49,15 +72,48 @@ static void process_buffered_requests(int client_sockfd, Buffer *buf)
         memcpy(request_line, buf->data, copy_len);
         request_line[copy_len] = '\0';
 
+        /* Only the first line: sscanf would otherwise read a missing field from the next header. */
+        char *line_end = strstr(request_line, "\r\n");
+        if (line_end)
+        {
+            *line_end = '\0';
+        }
+
+        /* No line end inside the copy: the request line itself is longer than the buffer. */
+        if (!line_end && (size_t)req_end > max_copy)
+        {
+            send_error(client_sockfd, "414 URI Too Long");
+            return -1;
+        }
+
         char method[16];
-        char path[256];
+        char path[sizeof(request_line)];
         char version[16];
         char *response;
 
-        if (sscanf(request_line, "%15s %255s %15s", method, path, version) != 3)
+        if (sscanf(request_line, "%15s %1023s %15s", method, path, version) != 3 ||
+            path[0] != '/' || strncmp(version, "HTTP/", 5) != 0)
         {
-            buffer_consume(buf, (size_t)req_end + 4);
-            continue;
+            send_error(client_sockfd, "400 Bad Request");
+            return -1;
+        }
+
+        if (strlen(path) > MAX_PATH_LEN)
+        {
+            send_error(client_sockfd, "414 URI Too Long");
+            return -1;
+        }
+
+        if (strcmp(version, "HTTP/1.1") != 0 && strcmp(version, "HTTP/1.0") != 0)
+        {
+            send_error(client_sockfd, "505 HTTP Version Not Supported");
+            return -1;
+        }
+
+        if (strcmp(method, "GET") != 0)
+        {
+            send_error(client_sockfd, "501 Not Implemented");
+            return -1;
         }
 
         size_t response_len = 0;
@@ -65,20 +121,21 @@ static void process_buffered_requests(int client_sockfd, Buffer *buf)
         response = handle_response(path, &response_len);
         if (!response)
         {
-            buffer_consume(buf, (size_t)req_end + 4);
-            continue;
+            send_error(client_sockfd, "500 Internal Server Error");
+            return -1;
         }
 
-        if (send_all(client_sockfd, response, response_len) < 0)
-        {
-            free(response);
-            buffer_consume(buf, (size_t)req_end + 4);
-            continue;
-        }
-
+        int sent = send_all(client_sockfd, response, response_len);
         free(response);
         buffer_consume(buf, (size_t)req_end + 4);
+
+        if (sent < 0)
+        {
+            return -1;
+        }
     }
+
+    return 0;
 }
 
 int start_server(int port)
@@ -189,7 +246,10 @@ void handle_client(int client_sockfd)
             break;
         }
 
-        process_buffered_requests(client_sockfd, &buf);
+        if (process_buffered_requests(client_sockfd, &buf) < 0)
+        {
+            break;
+        }
 
         if (buf.len > MAX_REQUEST_SIZE)
         {
