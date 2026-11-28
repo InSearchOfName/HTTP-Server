@@ -2,11 +2,14 @@
 #include <stdlib.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <netinet/in.h>
 #include <string.h>
 #include <unistd.h>
 #include "server.h"
 #include "response.h"
+
+#define CLIENT_TIMEOUT_SEC 5
 
 int server_sockfd = -1; // Global to track the socket
 
@@ -148,6 +151,17 @@ void accept_client()
         perror("Failed to accept client\n");
         return;
     }
+    /* shortcut: clients are served one at a time, so a silent client would block everyone.
+     * A timed-out read()/write() returns -1 and ends the connection; replace with the event loop (#5). */
+    struct timeval timeout = {CLIENT_TIMEOUT_SEC, 0};
+    if (setsockopt(client_sockfd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
+        setsockopt(client_sockfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0)
+    {
+        perror("setsockopt timeout");
+        close(client_sockfd);
+        return;
+    }
+
     printf("Client connected!\n");
     handle_client(client_sockfd);
     close(client_sockfd);
